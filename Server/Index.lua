@@ -63,9 +63,7 @@ local function PostToWebhook(data)
 		"/api/webhooks/" .. DiscordIntegration.webhook_id .. "/" .. DiscordIntegration.webhook_token,
 		HTTPMethod.POST,
 		JSON.stringify(data),
-		"application/json",
-		false,
-		{},
+		nil,
 		function(status, response)
 			if (status >= 200 and status <= 299) then return end
 
@@ -171,7 +169,7 @@ Chat.Subscribe("PlayerSubmit", function(text, player)
 		end
 
 		-- Request to get the profile data
-		HTTP.RequestAsync("https://steamcommunity.com", '/profiles/' .. player:GetSteamID() .. '/?xml=1', HTTPMethod.GET, "", "application/json", false, {}, function(status, content)
+		HTTP.RequestAsync("https://steamcommunity.com", '/profiles/' .. player:GetSteamID() .. '/?xml=1', HTTPMethod.GET, "", nil, function(status, content)
 			-- Checks if profile is public and was able to get the avatar
 			if (status == 200) then
 				-- Get avatar url
