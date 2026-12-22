@@ -8,7 +8,7 @@ Connect your nanos world server to a Discord channel through a Webhook. Chat mes
 - Relays in-game chat to Discord
 - Shows each player's name and **Steam avatar** on their messages
 - Posts when the server starts and when players join or leave
-- Global functions to send custom messages from your own scripts
+- Exported functions to send messages and embeds from any package
 - Mentions (`@everyone`, roles, users) are blocked, so players can't ping your server
 
 
@@ -69,15 +69,32 @@ Values passed through custom settings are saved into `discord.toml`, so you only
 
 ## Sending your own messages
 
-The package defines two global server functions you can call from any file inside it, or copy into your own package:
+The package exports `DiscordWebhook`, which any package can use on the server side. Add `discord` to the `packages_requirements` of your `Package.toml`, so it always loads before yours:
+
+```toml
+packages_requirements = [
+    "discord",
+]
+```
 
 ```lua
 -- Simple message
-SendDiscordMessage("A new round has started!")
+DiscordWebhook.SendMessage("A new round has started!")
 
--- Message with a custom username and avatar
-SendDiscordMessageImpersonating("The zombies are coming!", "Server Bot", "https://example.com/avatar.png")
+-- Message with a custom username and avatar (the avatar is optional)
+DiscordWebhook.SendMessageAs("The zombies are coming!", "Server Bot", "https://example.com/avatar.png")
+
+-- Embed
+DiscordWebhook.SendEmbed({
+	title = "Round over",
+	description = "Humans won",
+	color = 0x00FF00
+})
 ```
+
+`SendEmbed` accepts any field of the [Discord embed format](https://docs.discord.com/developers/resources/message#embed-object).
+
+Discord doesn't allow `discord` or `clyde` in a Webhook username, so `SendMessageAs` posts those as `**Username**: message` instead.
 
 Example: announce kills on Discord:
 
@@ -85,7 +102,7 @@ Example: announce kills on Discord:
 Character.Subscribe("Death", function(character, last_damage_taken, last_bone_damaged, damage_type_reason, hit_from_direction, instigator)
 	local victim = character:GetPlayer()
 	if (victim and instigator) then
-		SendDiscordMessage(instigator:GetName() .. " killed " .. victim:GetName())
+		DiscordWebhook.SendMessage(instigator:GetName() .. " killed " .. victim:GetName())
 	end
 end)
 ```

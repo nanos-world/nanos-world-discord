@@ -4,12 +4,21 @@ DiscordIntegration = {
 	use_bot_impersonation = true
 }
 
+local function IsWebhookConfigured()
+	local webhook_id, webhook_token = DiscordIntegration.webhook_id, DiscordIntegration.webhook_token
+	return webhook_id ~= nil and webhook_id ~= "" and webhook_token ~= nil and webhook_token ~= ""
+end
+
 Package.Subscribe("Load", function()
 	-- Try getting from persistent data
 	local persistent_data = Package.GetPersistentData()
 	DiscordIntegration.webhook_id = persistent_data.discord_webhook_id
 	DiscordIntegration.webhook_token = persistent_data.discord_webhook_token
-	DiscordIntegration.use_bot_impersonation = persistent_data.discord_use_bot_impersonation
+
+	-- Keeps the default when it was never saved
+	if (persistent_data.discord_use_bot_impersonation ~= nil) then
+		DiscordIntegration.use_bot_impersonation = persistent_data.discord_use_bot_impersonation
+	end
 
 	-- Try getting from custom settings (overrides persistent data)
 	local server_custom_settings = Server.GetCustomSettings()
@@ -31,10 +40,7 @@ Package.Subscribe("Load", function()
 	-- Flushes so the file is created immediately
 	Package.FlushPersistentData()
 
-	if (
-		not DiscordIntegration.webhook_id or DiscordIntegration.webhook_id == "" or
-		not DiscordIntegration.webhook_token or DiscordIntegration.webhook_token == ""
-	) then
+	if (not IsWebhookConfigured()) then
 		Console.Error("Failed loading Discord Webhook ID or Token, please configure it properly in 'Packages/.data/discord.toml' or pass it via custom settings like --custom_settings\"discord_webhook_id='X', discord_webhook_token='Y'\"")
 		return
 	end
@@ -44,52 +50,92 @@ Package.Subscribe("Load", function()
 end)
 
 Server.Subscribe("Start", function()
-	SendDiscordMessage("Server started!")
+	DiscordWebhook.SendMessage("Server started!")
 end)
 
 -- Breaks Discord links (discord.gg/x, discord.com/invite/x) with a zero-width space, so they don't render an invite card
-function BreakDiscordInvites(text)
+local function BreakDiscordInvites(text)
 	return (text:gsub("([Dd][Ii][Ss][Cc][Oo][Rr][Dd]%a*%.)(%a+/)", "%1\u{200B}%2"))
 end
 
--- Send Message
-function SendDiscordMessage(message)
-	local data = { allowed_mentions = { parse = {} }, content = BreakDiscordInvites(message), flags = 4 }
-
-	HTTP.RequestAsync(
-		"https://discord.com",
-		"/api/webhooks/" .. DiscordIntegration.webhook_id .. "/" .. DiscordIntegration.webhook_token,
-		HTTPMethod.POST,
-		JSON.stringify(data)
-	)
-end
-
--- Send Message (impersonating with avatar and username)
-function SendDiscordMessageImpersonating(content, username, avatar_url)
-	local data = { allowed_mentions = { parse = {} }, username = username, avatar_url = avatar_url and avatar_url or nil, content = BreakDiscordInvites(content), flags = 4 }
-
-	HTTP.RequestAsync(
-		"https://discord.com",
-		"/api/webhooks/" .. DiscordIntegration.webhook_id .. "/" .. DiscordIntegration.webhook_token,
-		HTTPMethod.POST,
-		JSON.stringify(data)
-	)
-end
-
 -- Discord rejects webhook messages with a username containing "discord" or "clyde"
-function IsValidWebhookUsername(username)
+local function IsValidWebhookUsername(username)
 	local lower_username = username:lower()
 	return not lower_username:find("discord", 1, true) and not lower_username:find("clyde", 1, true)
 end
 
+-- Posts to the Webhook, does nothing if it isn't configured (already warned on Load)
+local function PostToWebhook(data)
+	if (not IsWebhookConfigured()) then return end
+
+	-- Never pings anyone
+	data.allowed_mentions = { parse = {} }
+
+	HTTP.RequestAsync(
+		"https://discord.com",
+		"/api/webhooks/" .. DiscordIntegration.webhook_id .. "/" .. DiscordIntegration.webhook_token,
+		HTTPMethod.POST,
+		JSON.stringify(data)
+	)
+end
+
+---@class DiscordWebhookEmbedField
+---@field name string
+---@field value string
+---@field inline? boolean  Shows it side by side with other inline fields
+
+---@class DiscordWebhookEmbed
+---@field title? string
+---@field description? string  Supports Discord markdown
+---@field url? string  Link opened when clicking the title
+---@field color? integer  Side bar color, e.g. 0x00FF00
+---@field timestamp? string  ISO 8601 date, e.g. "2026-12-22T21:16:00Z"
+---@field author? { name: string, url?: string, icon_url?: string }
+---@field footer? { text: string, icon_url?: string }
+---@field image? { url: string }  Large image at the bottom
+---@field thumbnail? { url: string }  Small image at the top right
+---@field fields? DiscordWebhookEmbedField[]  Up to 25
+
+---Sends messages to the Discord channel configured in the discord package (server only)
+---@class DiscordWebhook
+DiscordWebhook = {}
+
+---Sends a message to Discord
+---@param message string  Supports Discord markdown, mentions never ping
+function DiscordWebhook.SendMessage(message)
+	PostToWebhook({ content = BreakDiscordInvites(message), flags = 4 })
+end
+
+---Sends a message to Discord with a custom username and avatar
+---@param message string  Supports Discord markdown, mentions never ping
+---@param username string  If it contains "discord" or "clyde" (not allowed by Discord), it's sent as "**username**: message" instead
+---@param avatar_url? string|false  Uses the Webhook avatar when not set
+function DiscordWebhook.SendMessageAs(message, username, avatar_url)
+	if (not IsValidWebhookUsername(username)) then
+		DiscordWebhook.SendMessage("**" .. username .. "**: " .. message)
+		return
+	end
+
+	PostToWebhook({ content = BreakDiscordInvites(message), username = username, avatar_url = avatar_url or nil, flags = 4 })
+end
+
+---Sends an embed to Discord
+---@param embed DiscordWebhookEmbed
+function DiscordWebhook.SendEmbed(embed)
+	-- Without flags = 4 as it would hide the embed
+	PostToWebhook({ embeds = { embed } })
+end
+
+Package.Export("DiscordWebhook", DiscordWebhook)
+
 -- Events intercept to print on Discord
 Chat.Subscribe("PlayerSubmit", function(text, player)
 	-- If using impersonation, then gets player avatar
-	if (DiscordIntegration.use_bot_impersonation and IsValidWebhookUsername(player:GetName())) then
+	if (DiscordIntegration.use_bot_impersonation) then
 		local chat_cache = player:GetValue("discord::profile")
 
 		if (chat_cache ~= nil) then
-			SendDiscordMessageImpersonating(text, player:GetName(), chat_cache)
+			DiscordWebhook.SendMessageAs(text, player:GetName(), chat_cache)
 			return
 		end
 
@@ -99,27 +145,27 @@ Chat.Subscribe("PlayerSubmit", function(text, player)
 			if (status == 200) then
 				-- Get avatar url
 				local avatar_url = content:match("<avatarFull><!%[CDATA%[(.-)%]%]></avatarFull>")
-				SendDiscordMessageImpersonating(text, player:GetName(), avatar_url)
+				DiscordWebhook.SendMessageAs(text, player:GetName(), avatar_url)
 
 				-- Cache avatar url
 				player:SetValue("discord::profile", avatar_url)
 			else
 				-- Sends without avatar
-				SendDiscordMessageImpersonating(text, player:GetName())
+				DiscordWebhook.SendMessageAs(text, player:GetName())
 
 				player:SetValue("discord::profile", false)
 			end
 		end)
 	-- Otherwise just sends the message
 	else
-		SendDiscordMessage("**" .. player:GetName() .. "**: " .. text)
+		DiscordWebhook.SendMessage("**" .. player:GetName() .. "**: " .. text)
 	end
 end)
 
 Player.Subscribe("Spawn", function(player)
-	SendDiscordMessage(player:GetName() .. " has joined the server")
+	DiscordWebhook.SendMessage(player:GetName() .. " has joined the server")
 end)
 
 Player.Subscribe("Destroy", function(player)
-	SendDiscordMessage(player:GetName() .. " has left the server")
+	DiscordWebhook.SendMessage(player:GetName() .. " has left the server")
 end)
