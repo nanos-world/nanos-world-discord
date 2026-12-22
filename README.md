@@ -7,7 +7,10 @@ Connect your nanos world server to a Discord channel through a Webhook. Chat mes
 
 - Relays in-game chat to Discord
 - Shows each player's name and **Steam avatar** on their messages
-- Posts when the server starts and when players join or leave
+- Posts when players join or leave
+- Posts when the server starts, stops, restarts or changes map
+- Each type of message can be turned off
+- Warns in the server console when Discord refuses a message
 - Exported functions to send messages and embeds from any package
 - Mentions (`@everyone`, roles, users) are blocked, so players can't ping your server
 
@@ -22,17 +25,7 @@ Connect your nanos world server to a Discord channel through a Webhook. Chat mes
 https://discord.com/api/webhooks/<discord_webhook_id>/<discord_webhook_token>
 ```
 
-**3.** Configure the ID and token using **one** of the options below.
-
-In `Packages/.data/discord.toml` (created automatically on the first run):
-
-```toml
-discord_webhook_id = "123456789012345678"
-discord_webhook_token = "abcDEF..."
-discord_use_bot_impersonation = true
-```
-
-In the server `Config.toml`:
+**3.** Set the ID and token in the server `Config.toml`:
 
 ```toml
 [custom_settings]
@@ -40,13 +33,11 @@ In the server `Config.toml`:
     discord_webhook_token = "abcDEF..."
 ```
 
-Or through the command line:
+Or pass them through the command line every time you start the server:
 
 ```bash
 ./NanosWorldServer.exe --custom_settings "discord_webhook_id='123456789012345678', discord_webhook_token='abcDEF...'"
 ```
-
-Values passed through custom settings are saved into `discord.toml`, so you only need to pass them once.
 
 **4.** Load the package:
 
@@ -60,11 +51,16 @@ Values passed through custom settings are saved into `discord.toml`, so you only
 
 ## Settings
 
+All of them go under `[custom_settings]` in the server `Config.toml`.
+
 | Setting | Default | Description |
 |---|---|---|
 | `discord_webhook_id` | | Your Webhook ID |
 | `discord_webhook_token` | | Your Webhook token |
 | `discord_use_bot_impersonation` | `true` | Posts chat messages with the player's name and Steam avatar. When `false`, messages are posted as `**Player**: message` |
+| `discord_send_chat` | `true` | Posts chat messages |
+| `discord_send_join_leave` | `true` | Posts when players join or leave |
+| `discord_send_server_status` | `true` | Posts when the server starts, stops, restarts or changes map |
 
 
 ## Sending your own messages

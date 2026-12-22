@@ -1,47 +1,33 @@
 DiscordIntegration = {
 	webhook_id = "",
 	webhook_token = "",
-	use_bot_impersonation = true
+	use_bot_impersonation = true,
+	send_chat = true,
+	send_join_leave = true,
+	send_server_status = true
 }
 
+-- Set when the server is stopping or restarting, as everyone is disconnected right after
+local is_shutting_down = false
+
 local function IsWebhookConfigured()
-	local webhook_id, webhook_token = DiscordIntegration.webhook_id, DiscordIntegration.webhook_token
-	return webhook_id ~= nil and webhook_id ~= "" and webhook_token ~= nil and webhook_token ~= ""
+	return DiscordIntegration.webhook_id ~= "" and DiscordIntegration.webhook_token ~= ""
 end
 
 Package.Subscribe("Load", function()
-	-- Try getting from persistent data
-	local persistent_data = Package.GetPersistentData()
-	DiscordIntegration.webhook_id = persistent_data.discord_webhook_id
-	DiscordIntegration.webhook_token = persistent_data.discord_webhook_token
+	local custom_settings = Server.GetCustomSettings()
 
-	-- Keeps the default when it was never saved
-	if (persistent_data.discord_use_bot_impersonation ~= nil) then
-		DiscordIntegration.use_bot_impersonation = persistent_data.discord_use_bot_impersonation
-	end
+	DiscordIntegration.webhook_id = custom_settings.discord_webhook_id or ""
+	DiscordIntegration.webhook_token = custom_settings.discord_webhook_token or ""
 
-	-- Try getting from custom settings (overrides persistent data)
-	local server_custom_settings = Server.GetCustomSettings()
-	if (server_custom_settings.discord_webhook_id) then
-		DiscordIntegration.webhook_id = server_custom_settings.discord_webhook_id
-		Package.SetPersistentData("discord_webhook_id", DiscordIntegration.webhook_id)
-	end
-
-	if (server_custom_settings.discord_webhook_token) then
-		DiscordIntegration.webhook_token = server_custom_settings.discord_webhook_token
-		Package.SetPersistentData("discord_webhook_token", DiscordIntegration.webhook_token)
-	end
-
-	if (server_custom_settings.discord_use_bot_impersonation ~= nil) then
-		DiscordIntegration.use_bot_impersonation = server_custom_settings.discord_use_bot_impersonation
-		Package.SetPersistentData("discord_use_bot_impersonation", DiscordIntegration.use_bot_impersonation)
-	end
-
-	-- Flushes so the file is created immediately
-	Package.FlushPersistentData()
+	-- Enabled by default
+	DiscordIntegration.use_bot_impersonation = custom_settings.discord_use_bot_impersonation ~= false
+	DiscordIntegration.send_chat = custom_settings.discord_send_chat ~= false
+	DiscordIntegration.send_join_leave = custom_settings.discord_send_join_leave ~= false
+	DiscordIntegration.send_server_status = custom_settings.discord_send_server_status ~= false
 
 	if (not IsWebhookConfigured()) then
-		Console.Error("Failed loading Discord Webhook ID or Token, please configure it properly in 'Packages/.data/discord.toml' or pass it via custom settings like --custom_settings\"discord_webhook_id='X', discord_webhook_token='Y'\"")
+		Console.Error("Discord Webhook is not configured. Set 'discord_webhook_id' and 'discord_webhook_token' under [custom_settings] in the server Config.toml")
 		return
 	end
 
@@ -49,13 +35,14 @@ Package.Subscribe("Load", function()
 	Console.Log("Loaded Discord Integration successfully.")
 end)
 
-Server.Subscribe("Start", function()
-	DiscordWebhook.SendMessage("Server started!")
-end)
-
 -- Breaks Discord links (discord.gg/x, discord.com/invite/x) with a zero-width space, so they don't render an invite card
 local function BreakDiscordInvites(text)
 	return (text:gsub("([Dd][Ii][Ss][Cc][Oo][Rr][Dd]%a*%.)(%a+/)", "%1\u{200B}%2"))
+end
+
+-- Escapes Discord markdown, so names show exactly as they are
+local function EscapeMarkdown(text)
+	return (text:gsub("[\\*_~`|>#%-%[<]", "\\%0"))
 end
 
 -- Discord rejects webhook messages with a username containing "discord" or "clyde"
@@ -75,7 +62,20 @@ local function PostToWebhook(data)
 		"https://discord.com",
 		"/api/webhooks/" .. DiscordIntegration.webhook_id .. "/" .. DiscordIntegration.webhook_token,
 		HTTPMethod.POST,
-		JSON.stringify(data)
+		JSON.stringify(data),
+		"application/json",
+		false,
+		{},
+		function(status, response)
+			if (status >= 200 and status <= 299) then return end
+
+			-- Status 0 means the request didn't get a response
+			if (status == 0) then
+				Console.Warn("Failed to send a message to Discord: could not reach discord.com")
+			else
+				Console.Warn("Discord refused a message (status " .. status .. "): " .. response)
+			end
+		end
 	)
 end
 
@@ -112,7 +112,7 @@ end
 ---@param avatar_url? string|false  Uses the Webhook avatar when not set
 function DiscordWebhook.SendMessageAs(message, username, avatar_url)
 	if (not IsValidWebhookUsername(username)) then
-		DiscordWebhook.SendMessage("**" .. username .. "**: " .. message)
+		DiscordWebhook.SendMessage("**" .. EscapeMarkdown(username) .. "**: " .. message)
 		return
 	end
 
@@ -128,8 +128,39 @@ end
 
 Package.Export("DiscordWebhook", DiscordWebhook)
 
+local function SendServerStatus(message)
+	if (not DiscordIntegration.send_server_status) then return end
+
+	DiscordWebhook.SendMessage(message)
+end
+
+Server.Subscribe("Start", function()
+	SendServerStatus("Server started!")
+end)
+
+Server.Subscribe("Stop", function()
+	is_shutting_down = true
+	SendServerStatus("Server stopped!")
+end)
+
+-- Triggered right before Restart when the map changes
+Server.Subscribe("ChangeMap", function(old_map, new_map)
+	is_shutting_down = true
+	SendServerStatus("Changing map to `" .. new_map .. "`...")
+end)
+
+Server.Subscribe("Restart", function()
+	-- Already announced by ChangeMap
+	if (is_shutting_down) then return end
+
+	is_shutting_down = true
+	SendServerStatus("Server restarting...")
+end)
+
 -- Events intercept to print on Discord
 Chat.Subscribe("PlayerSubmit", function(text, player)
+	if (not DiscordIntegration.send_chat) then return end
+
 	-- If using impersonation, then gets player avatar
 	if (DiscordIntegration.use_bot_impersonation) then
 		local chat_cache = player:GetValue("discord::profile")
@@ -158,14 +189,18 @@ Chat.Subscribe("PlayerSubmit", function(text, player)
 		end)
 	-- Otherwise just sends the message
 	else
-		DiscordWebhook.SendMessage("**" .. player:GetName() .. "**: " .. text)
+		DiscordWebhook.SendMessage("**" .. EscapeMarkdown(player:GetName()) .. "**: " .. text)
 	end
 end)
 
 Player.Subscribe("Spawn", function(player)
-	DiscordWebhook.SendMessage(player:GetName() .. " has joined the server")
+	if (not DiscordIntegration.send_join_leave) then return end
+
+	DiscordWebhook.SendMessage(EscapeMarkdown(player:GetName()) .. " has joined the server")
 end)
 
 Player.Subscribe("Destroy", function(player)
-	DiscordWebhook.SendMessage(player:GetName() .. " has left the server")
+	if (not DiscordIntegration.send_join_leave or is_shutting_down) then return end
+
+	DiscordWebhook.SendMessage(EscapeMarkdown(player:GetName()) .. " has left the server")
 end)
