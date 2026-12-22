@@ -47,9 +47,14 @@ Server.Subscribe("Start", function()
 	SendDiscordMessage("Server started!")
 end)
 
+-- Breaks Discord links (discord.gg/x, discord.com/invite/x) with a zero-width space, so they don't render an invite card
+function BreakDiscordInvites(text)
+	return (text:gsub("([Dd][Ii][Ss][Cc][Oo][Rr][Dd]%a*%.)(%a+/)", "%1\u{200B}%2"))
+end
+
 -- Send Message
 function SendDiscordMessage(message)
-	local data = { allowed_mentions = { parse = {} }, content = message, flags = 4 }
+	local data = { allowed_mentions = { parse = {} }, content = BreakDiscordInvites(message), flags = 4 }
 
 	HTTP.RequestAsync(
 		"https://discord.com",
@@ -61,7 +66,7 @@ end
 
 -- Send Message (impersonating with avatar and username)
 function SendDiscordMessageImpersonating(content, username, avatar_url)
-	local data = { allowed_mentions = { parse = {} }, username = username, avatar_url = avatar_url and avatar_url or nil, content = content, flags = 4 }
+	local data = { allowed_mentions = { parse = {} }, username = username, avatar_url = avatar_url and avatar_url or nil, content = BreakDiscordInvites(content), flags = 4 }
 
 	HTTP.RequestAsync(
 		"https://discord.com",
@@ -71,10 +76,16 @@ function SendDiscordMessageImpersonating(content, username, avatar_url)
 	)
 end
 
+-- Discord rejects webhook messages with a username containing "discord" or "clyde"
+function IsValidWebhookUsername(username)
+	local lower_username = username:lower()
+	return not lower_username:find("discord", 1, true) and not lower_username:find("clyde", 1, true)
+end
+
 -- Events intercept to print on Discord
 Chat.Subscribe("PlayerSubmit", function(text, player)
 	-- If using impersonation, then gets player avatar
-	if (DiscordIntegration.use_bot_impersonation) then
+	if (DiscordIntegration.use_bot_impersonation and IsValidWebhookUsername(player:GetName())) then
 		local chat_cache = player:GetValue("discord::profile")
 
 		if (chat_cache ~= nil) then
@@ -93,6 +104,9 @@ Chat.Subscribe("PlayerSubmit", function(text, player)
 				-- Cache avatar url
 				player:SetValue("discord::profile", avatar_url)
 			else
+				-- Sends without avatar
+				SendDiscordMessageImpersonating(text, player:GetName())
+
 				player:SetValue("discord::profile", false)
 			end
 		end)
